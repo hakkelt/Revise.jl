@@ -922,6 +922,9 @@ end
         elseif isexpr(a, :.)
             b = last((a::Expr).args)
             b isa Symbol && push!(names, b)
+        elseif isexpr(a, :(::), 2)  # `import Parent::Sub` (a subpackage)
+            b = (a::Expr).args[2]
+            b isa Symbol && push!(names, b)
         end
         return names
     end

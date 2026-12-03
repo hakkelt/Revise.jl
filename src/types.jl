@@ -348,10 +348,35 @@ mutable struct PkgData
     cacheio::Union{Nothing,IOStream}   # handle held open on that cache file, where the platform allows it
 end
 
+"""
+    pkg_basepath(id::PkgId)
+
+Return the top-level directory of the package `id`, or `""` if it cannot be located.
+
+Extensions and subpackages live inside their parent package, in its `ext` and `sub`
+directories, either as a single file (`ext/FooExt.jl`) or in a directory of their own
+(`ext/FooExt/FooExt.jl`). In both cases their top-level directory is the parent's, so
+that a change of the parent's path (see `switch_basepath`) carries them along.
+"""
+function pkg_basepath(id::PkgId)
+    id.name ∈ ("Main", "Base", "Core") && return ""
+    loc = Base.locate_package(id)
+    loc === nothing && return ""
+    return pkg_basepath(id, loc)
+end
+# `entryfile` is the file that defines the package's module
+function pkg_basepath(id::PkgId, entryfile::AbstractString)
+    dir = dirname(entryfile)
+    if basename(dir) == id.name && basename(dirname(dir)) in ("ext", "sub")
+        return dirname(dirname(dir))  # `ext/FooExt/FooExt.jl`
+    end
+    return dirname(dir)               # `src/Foo.jl`, `ext/FooExt.jl`
+end
+
 PkgData(id::PkgId, path) = PkgData(PkgFiles(id, path), FileInfo[], PkgId[], zero(UInt128), nothing)
 PkgData(id::PkgId, ::Nothing) = PkgData(id, "")
 function PkgData(id::PkgId)
-    bp = basepath(id)
+    bp = pkg_basepath(id)
     if !isempty(bp) && !isabspath(bp)
         bp = abspath(bp)
     end

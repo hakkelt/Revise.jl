@@ -6570,6 +6570,120 @@ do_test("New extensions") && @testset "New extensions" begin
     push!(to_remove, depot)
 end
 
+# Subpackages (`Parent::Sub`) ship inside their parent package, in `sub/`, like extensions in
+# `ext/`, and are loaded with `using Parent::Sub`.
+@static if isdefined(Base, :require_subpackage)
+do_test("Subpackages") && @testset "Subpackages" begin
+    depot = mktempdir()
+    old_depots = copy(DEPOT_PATH)
+    empty!(DEPOT_PATH)
+    push!(DEPOT_PATH, depot)
+    old_project = Base.ACTIVE_PROJECT[]
+    Base.ACTIVE_PROJECT[] = joinpath(depot, "environments", "v$(VERSION.major).$(VERSION.minor)", "Project.toml")
+    mkpath(dirname(Base.ACTIVE_PROJECT[]))
+    write(Base.ACTIVE_PROJECT[], "[deps]")
+    cd(depot) do
+        Pkg.generate("SubParent"; io=devnull)
+        Pkg.generate("SubTrig"; io=devnull)
+    end
+    uuid(name) = Pkg.Types.read_project(joinpath(depot, name, "Project.toml")).uuid
+    function make_subparent(path, val)
+        open(joinpath(path, "Project.toml"), "a") do io
+            write(io, """
+
+                [weakdeps]
+                SubTrig = "$(uuid("SubTrig"))"
+
+                [subpackages]
+                SubCore = []
+                SubOther = ["::SubCore"]
+                SubNested = ["::SubCore"]
+                SubAuto = { deps = ["SubTrig"], autoload = true }
+                """)
+        end
+        write(joinpath(path, "src", "SubParent.jl"), "module SubParent\nf() = $val\nend\n")
+        mkpath(joinpath(path, "sub", "SubNested"))
+        write(joinpath(path, "sub", "SubCore.jl"), "module SubCore\nusing SubParent\ncore() = $val\nend\n")
+        write(joinpath(path, "sub", "SubOther.jl"), "module SubOther\nusing SubParent\nend\n")
+        # a subpackage with a directory of its own
+        write(joinpath(path, "sub", "SubNested", "SubNested.jl"), """
+            module SubNested
+            using SubParent, SubParent::SubCore
+            include("impl.jl")
+            end
+            """)
+        write(joinpath(path, "sub", "SubNested", "impl.jl"), "nested() = $val\n")
+        write(joinpath(path, "sub", "SubAuto.jl"), "module SubAuto\nusing SubParent, SubTrig\nauto() = $val\nend\n")
+    end
+    parentpath = joinpath(depot, "SubParent")
+    make_subparent(parentpath, 1)
+    Pkg.develop([PackageSpec(path=parentpath), PackageSpec(path=joinpath(depot, "SubTrig"))]; io=devnull)
+    Pkg.add(["SubParent::SubCore", "SubParent::SubOther", "SubParent::SubNested", "SubParent::SubAuto"]; io=devnull)
+    sleep(mtimedelay)
+    @eval using SubParent, SubParent::SubNested, SubParent::SubOther
+    @eval import SubParent::SubCore
+    sleep(mtimedelay)
+    parentid = Base.PkgId(SubParent)
+    subid(name) = Base.PkgId(Base.uuid5(parentid.uuid, name), name)
+    # Subpackages are tracked relative to their parent, also in a directory of their own
+    for name in ("SubCore", "SubNested")
+        @test haskey(Revise.pkgdatas, subid(name))
+        @test samefile(Revise.basedir(Revise.pkgdatas[subid(name)]), parentpath)
+    end
+    @test joinpath("sub", "SubNested", "impl.jl") in Revise.srcfiles(Revise.pkgdatas[subid("SubNested")])
+
+    write(joinpath(parentpath, "sub", "SubCore.jl"), "module SubCore\nusing SubParent\ncore() = 2\nend\n")
+    write(joinpath(parentpath, "sub", "SubNested", "impl.jl"), "nested() = 2\n")
+    @yry()
+    @test Base.invokelatest(SubCore.core) == 2
+    @test Base.invokelatest(SubNested.nested) == 2
+
+    # `import Parent::Sub` binds `Sub`, which goes away with the statement
+    otherfile = joinpath(parentpath, "sub", "SubOther.jl")
+    write(otherfile, "module SubOther\nusing SubParent\nimport SubParent::SubCore\nend\n")
+    @yry()
+    @test isdefinedglobal(SubOther, :SubCore)
+    write(otherfile, "module SubOther\nusing SubParent\nend\n")
+    @yry()
+    @test !isdefinedglobal(SubOther, :SubCore)
+
+    # A subpackage that autoloads with its trigger
+    @eval using SubTrig
+    SubAuto = Base.loaded_modules[subid("SubAuto")]
+    @test Base.invokelatest(SubAuto.auto) == 1
+    @test haskey(Revise.pkgdatas, subid("SubAuto"))
+    write(joinpath(parentpath, "sub", "SubAuto.jl"), "module SubAuto\nusing SubParent, SubTrig\nauto() = 2\nend\n")
+    @yry()
+    @test Base.invokelatest(SubAuto.auto) == 2
+
+    # Switching the parent's path takes its subpackages along
+    mfile = Revise.manifest_file()
+    schedule(Task(Revise.TaskThunk(Revise.watch_manifest, (mfile,))))
+    sleep(mtimedelay)
+    devpath = joinpath(depot, "dev", "SubParent")
+    mkpath(joinpath(devpath, "src"))
+    cp(joinpath(parentpath, "Project.toml"), joinpath(devpath, "Project.toml"))
+    write(joinpath(devpath, "Project.toml"), replace(read(joinpath(devpath, "Project.toml"), String), r"\n\[weakdeps\].*"s => ""))
+    make_subparent(devpath, 3)
+    Pkg.develop(PackageSpec(path=devpath); io=devnull)
+    @yry()
+    @test Base.invokelatest(SubParent.f) == 3
+    @test Base.invokelatest(SubCore.core) == 3
+    @test Base.invokelatest(SubNested.nested) == 3
+    @test Base.invokelatest(SubAuto.auto) == 3
+    for name in ("SubParent", "SubCore", "SubNested", "SubAuto")
+        id = name == "SubParent" ? parentid : subid(name)
+        @test samefile(Revise.basedir(Revise.pkgdatas[id]), devpath)
+    end
+
+    empty!(DEPOT_PATH)
+    append!(DEPOT_PATH, old_depots)
+    Base.ACTIVE_PROJECT[] = old_project
+
+    push!(to_remove, depot)
+end
+end
+
 do_test("pkgversion update") && @testset "pkgversion update" begin
     # issue #684: Julia caches a package's version in `Base.pkgorigins` at load
     # time (and on 1.12+ `pkgversion` returns that cached value). When developing
