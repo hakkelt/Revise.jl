@@ -36,7 +36,7 @@ module Revise
 using CodeTracking, JuliaInterpreter, LoweredCodeUtils, OrderedCollections
 using Preferences: Preferences
 
-using CodeTracking: MethodInfoKey, PkgFiles, basedir, basepath, srcfiles
+using CodeTracking: MethodInfoKey, PkgFiles, basedir, srcfiles
 using JuliaInterpreter: Compiled, Frame, Interpreter, LineTypes
 using JuliaInterpreter: codelocs, get_return, is_doc_expr, is_quotenode_egal, isassign,
     linetable, lookup, moduleof, pc_expr, step_expr!

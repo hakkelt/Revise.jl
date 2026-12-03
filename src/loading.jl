@@ -58,12 +58,13 @@ function update_pkgversion!(id::PkgId)
     path = origin.path
     path === nothing && return nothing
     # `path` is the package entry file (e.g. `src/Foo.jl`); the version lives in
-    # the `Project.toml` one directory up from `src`. Note: we deliberately avoid
+    # the `Project.toml` at the package's top level, which for an extension or a
+    # subpackage is that of its parent (see `pkg_basepath`). Note: we deliberately avoid
     # taking `Base.require_lock` here. The load-time lock order is
     # require_lock → revise_lock (`watch_package` is a `require` callback), and we
     # hold `revise_lock` at our call sites; acquiring `require_lock` now would
     # invert that order. A bare field assignment is safe without it.
-    v = Base.get_pkgversion_from_path(joinpath(dirname(path), ".."))
+    v = Base.get_pkgversion_from_path(pkg_basepath(id, path))
     # Don't clobber a known version if the project file is momentarily unreadable
     # (e.g. a path switch in flight) or has no `version` entry.
     v === nothing || (origin.version = v)
